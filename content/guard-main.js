@@ -167,7 +167,7 @@
 
   window.addEventListener('message', (event) => {
     const data = event.data;
-    if (event.source !== window || !data || data.source !== SOURCE_CONTROLLER) return;
+    if (event.source !== window || (location.origin !== 'null' && event.origin !== location.origin) || !data || data.source !== SOURCE_CONTROLLER) return;
 
     if (data.type === 'NOWAY_STATE') {
       applyState(data.payload);
@@ -214,14 +214,14 @@
       { type: 'submit', listener: onSubmit, capture: true },
     );
 
-    document.addEventListener('pointerdown', onPointerDown, true);
-    document.addEventListener('mousedown', onMouseDown, true);
-    document.addEventListener('touchstart', onTouchStart, { capture: true, passive: false });
-    document.addEventListener('dblclick', onDblclick, true);
-    document.addEventListener('auxclick', onAuxclick, true);
-    document.addEventListener('click', onClick, true);
-    document.addEventListener('keydown', onKeydown, true);
-    document.addEventListener('submit', onSubmit, true);
+    window.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('mousedown', onMouseDown, true);
+    window.addEventListener('touchstart', onTouchStart, { capture: true, passive: false });
+    window.addEventListener('dblclick', onDblclick, true);
+    window.addEventListener('auxclick', onAuxclick, true);
+    window.addEventListener('click', onClick, true);
+    window.addEventListener('keydown', onKeydown, true);
+    window.addEventListener('submit', onSubmit, true);
 
     post('NOWAY_READY', { origin: location.origin });
   }
@@ -231,7 +231,7 @@
     isMainActive = false;
     window.__NOWAY_MAIN_ACTIVE__ = false;
     for (const { type, listener, capture } of listenerRefs) {
-      document.removeEventListener(type, listener, capture);
+      window.removeEventListener(type, listener, capture);
     }
     listenerRefs.length = 0;
     autoRecords.clear();
@@ -479,6 +479,7 @@
       if (autoRecords.size > 200) autoRecords.delete(autoRecords.keys().next().value);
     }
     const freshGesture = event.type === 'pointerdown' || (event.type === 'keydown' && !event.repeat)
+      || (event.type === 'submit' && record.decision === 'safe' && !record.pending)
       || (!window.PointerEvent && ['mousedown', 'touchstart'].includes(event.type));
     if (freshGesture) stoppedAutoGestures.delete(el);
     record.blockedGesture = stoppedAutoGestures.has(el);
@@ -605,7 +606,7 @@
     // (has onclick, cursor:pointer, or is a known clickable tag).
     const deepest = targets[0];
     if (deepest && looksInteractive(deepest)) {
-      const candidate = buildCandidate(deepest, eventKind, { forceRisk: true });
+      const candidate = buildCandidate(deepest, eventKind);
       if (candidate) return candidate;
     }
 
@@ -818,6 +819,9 @@
 
     if (match.actionKey && match.actionKey === candidate.actionKey) {
       const ruleLabel = normalizeText(match.labelNorm || match.label || rule.label);
+      const genericFallback = ['interaction', 'submit', 'link-action'].includes(match.actionKey)
+        && (!ruleLabel || ['interaction', 'submit form', 'link action'].includes(ruleLabel));
+      if (genericFallback) return false;
       if (!ruleLabel) return true;
       if (sameRiskAction(match.actionKey, ruleLabel, candidate.match.labelNorm)) return true;
       return labelsCompatible(ruleLabel, candidate.match.labelNorm);
@@ -931,7 +935,19 @@
   function isWeakSelector(selector) {
     if (!selector) return true;
     const s = selector.toLowerCase().trim();
-    return s === 'button'
+    return s === '*'
+      || s === 'html'
+      || s === 'body'
+      || s === 'div'
+      || s === 'span'
+      || s === 'section'
+      || s === 'article'
+      || s === 'main'
+      || s === 'header'
+      || s === 'footer'
+      || s === 'nav'
+      || s === 'form'
+      || s === 'button'
       || s === 'a'
       || s === '[role="button"]'
       || s === 'div[role="button"]'
@@ -1085,7 +1101,7 @@
   }
 
   function post(type, payload) {
-    window.postMessage({ source: SOURCE_MAIN, type, payload }, '*');
+    window.postMessage({ source: SOURCE_MAIN, type, payload }, location.origin !== 'null' ? location.origin : '*');
   }
 
   function normalizeText(value) {

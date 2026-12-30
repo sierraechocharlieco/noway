@@ -37,7 +37,7 @@ input:checked + .switch::before { background: var(--on-accent); transform: trans
 input:focus-visible + .switch { outline: 2px solid var(--accent); outline-offset: 3px; }
 .auto-row > input { position: absolute; right: 14px; width: 40px; height: 44px; cursor: pointer; z-index: 1; }
 .sub-toggle { min-height: 60px; }
-.auto-status-row { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: 0 14px 4px; background: var(--accent-soft); border-radius: 0 0 12px 12px; color: var(--muted); font-size: 0.875rem; }
+.auto-status-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; padding: 0 14px 4px; background: var(--accent-soft); border-radius: 0 0 12px 12px; color: var(--muted); font-size: 0.875rem; }
 button { appearance: none; border: 1px solid var(--control-border); background: var(--surface); color: var(--text); font: inherit; font-size: 0.875rem; font-weight: 650; padding: 10px 12px; border-radius: 8px; cursor: pointer; min-height: 44px; }
 button:hover:not(:disabled) { background: var(--surface-variant); }
 button:disabled, input:disabled + .switch { opacity: .5; cursor: not-allowed; }

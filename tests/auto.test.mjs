@@ -363,3 +363,77 @@ test('the worker reuses a model description per site and card, but never an unce
   await classify('Ambiguous control');
   assert.equal(c.hostCalls, 3, 'uncertain answers are asked again');
 });
+
+test('presence-revealing labels cannot be treated as read-only and NoWayAuto is non-writable', () => {
+  const ctx = policyContext();
+  const a = ctx.NoWayAuto;
+  for (const label of ['View story', 'View stories', 'View status', 'View live video', 'Show live stream', 'Read receipts']) {
+    assert.equal(a.readOnlyWording(label), false, label);
+    assert.equal(a.adjudicate(evidence(label), a.fromEffect('navigate')).decision, 'uncertain', label);
+  }
+  assert.equal(a.readOnlyWording('View profile'), true);
+  assert.throws(() => vm.runInContext("'use strict'; globalThis.NoWayAuto = {};", ctx), { name: 'TypeError' });
+  const desc = Object.getOwnPropertyDescriptor(ctx, 'NoWayAuto');
+  assert.equal(desc.writable, false);
+  assert.equal(desc.configurable, false);
+});
+
+test('page state preserves rule.source and debugEnabled survives service worker restarts', async () => {
+  const { context: c, db, ui } = worker();
+  const linkedinFrame = { id: 'test', url: 'https://www.linkedin.com/feed/', tab: { id: 1, windowId: 7, url: 'https://www.linkedin.com/feed/' }, frameId: 0, documentId: 'li-doc' };
+  await c.handleMessage({ type: 'NOWAY_SET_ORIGIN_FLAGS', origin: 'https://www.linkedin.com', protectionEnabled: true }, ui);
+  await c.handleMessage({ type: 'NOWAY_SET_DEBUG_FLAG', enabled: true }, ui);
+  assert.equal(db.noWayDebug, true);
+
+  // Simulate a fresh MV3 service worker restart backed by the same chrome.storage.local
+  const { context: c2 } = worker();
+  c2.chrome.storage.local.get = async (key) => structuredClone({ [key]: db[key] });
+  const state = await c2.handleMessage({ type: 'NOWAY_GET_PAGE_STATE' }, linkedinFrame);
+  assert.equal(state.debugEnabled, true, 'debug flag reloads after worker restart');
+  assert.ok(state.rules.length > 0);
+  assert.equal(state.rules.every((r) => r.source === 'starter'), true, 'rule.source is preserved for content scripts');
+});
+
+test('import, update, and match sanitization reject malformed inputs and broad selectors', async () => {
+  const { context: c, frame, ui, db } = worker();
+  for (const bad of [null, { schemaVersion: 1, origins: null }, { schemaVersion: 1, origins: [] },
+    { schemaVersion: 1, origins: { 'https://frame.example': null } }]) {
+    await assert.rejects(c.handleMessage({ type: 'NOWAY_IMPORT_RULES', payload: bad }, ui), /Unsupported|Invalid/);
+  }
+  await assert.rejects(c.handleMessage({ type: 'NOWAY_IMPORT_RULES', payload: {
+    schemaVersion: 1,
+    origins: { 'https://www.linkedin.com': { rules: [{ id: 's1', source: 'starter', kind: 'allow', actionKey: 'like', label: 'Bad', match: { selectors: ['button'] } }] } },
+  } }, ui), /Starter rules can only be Block/);
+
+  await c.handleMessage({ type: 'NOWAY_CREATE_RULE', candidate: {
+    actionKey: 'like', label: 'Like', match: { selectors: ['*', 'body', 'div', 'button[data-testid="like"]'], label: 'Like', labelNorm: 'like' },
+  } }, frame);
+  const rule = db.noWayRulesV1.origins['https://frame.example'].rules[0];
+  assert.deepEqual(rule.match.selectors, ['button[data-testid="like"]']);
+
+  await assert.rejects(c.handleMessage({ type: 'NOWAY_UPDATE_RULE', origin: 'https://frame.example', ruleId: rule.id,
+    changes: { enabeld: false } }, ui), /Unknown rule field/);
+  await assert.rejects(c.handleMessage({ type: 'NOWAY_UPDATE_RULE', origin: 'https://frame.example', ruleId: rule.id,
+    changes: { label: '   ' } }, ui), /label cannot be empty/);
+  await assert.rejects(c.handleMessage({ type: 'NOWAY_UPDATE_RULE', origin: 'https://frame.example', ruleId: rule.id,
+    changes: { match: { selectors: ['*'] } } }, ui), /must include at least one/);
+});
+
+test('bulk delete batches auto suppression writes into one storage set', async () => {
+  const { context: c, frame, ui, db } = worker();
+  await c.handleMessage({ type: 'NOWAY_SET_AUTO', origin: 'https://frame.example', enabled: true }, ui);
+  await c.handleMessage({ type: 'NOWAY_CREATE_RULE', candidate: c.NoWayAuto.candidate(evidence('Track updates'), { actionKey: 'follow' }, 'fp1') }, frame);
+  await c.handleMessage({ type: 'NOWAY_CREATE_RULE', candidate: c.NoWayAuto.candidate(evidence('Boost listing'), { actionKey: 'amplify' }, 'fp2') }, frame);
+  const rules = db.noWayRulesV1.origins['https://frame.example'].rules;
+  assert.equal(rules.length, 2);
+
+  let autoSaves = 0;
+  const origSet = c.chrome.storage.local.set;
+  c.chrome.storage.local.set = async (values) => {
+    if ('noWayAutoTrainingV1' in values) autoSaves++;
+    return origSet(values);
+  };
+  await c.handleMessage({ type: 'NOWAY_DELETE_RULES', items: rules.map((r) => ({ origin: 'https://frame.example', ruleId: r.id })) }, ui);
+  assert.equal(autoSaves, 1, 'bulk delete persists auto suppressions in one write');
+  assert.equal(db.noWayAutoTrainingV1.origins['https://frame.example'].suppressedEvidenceKeys.length, 2);
+});

@@ -78,7 +78,7 @@ async function retrainAuto(origin) {
   return getRulesView();
 }
 
-async function suppressAutoRule(origin, rule, removeProvenance = false) {
+async function suppressAutoRule(origin, rule, removeProvenance = false, save = true) {
   await loadAutoStore();
   const settings = autoSettings(origin);
   const keys = new Set(settings.suppressedEvidenceKeys);
@@ -91,7 +91,7 @@ async function suppressAutoRule(origin, rule, removeProvenance = false) {
   }
   autoStore.origins[origin] = { ...settings, suppressedEvidenceKeys: [...keys].slice(-500) };
   if (removeProvenance) delete autoStore.ruleProvenance[`${origin}|${rule.id}`];
-  await saveAutoStore();
+  if (save) await saveAutoStore();
 }
 
 async function autoContext(sender) {
@@ -185,15 +185,19 @@ async function commitAuto(message, sender) {
   if (NoWayAuto.suppressed(autoSettings(context.origin), proof.evidence, proof.result.actionKey)) throw new Error('Review this action manually.');
   const candidate = NoWayAuto.candidate(proof.evidence, proof.result, message.fingerprint);
   if (!candidate) throw new Error('This action needs a manual rule.');
-  const validation = await chrome.tabs.sendMessage(sender.tab.id, { type: 'NOWAY_AUTO_VALIDATE',
-    token: message.token, requestId: message.requestId, eventKind: proof.evidence.eventKind,
-    evidenceKey: NoWayAuto.key(proof.evidence), revision: context.auto.revision,
-  }, sender.documentId ? { documentId: sender.documentId } : { frameId: sender.frameId });
+  let validationTimer;
+  const validation = await Promise.race([
+    chrome.tabs.sendMessage(sender.tab.id, { type: 'NOWAY_AUTO_VALIDATE',
+      token: message.token, requestId: message.requestId, eventKind: proof.evidence.eventKind,
+      evidenceKey: NoWayAuto.key(proof.evidence), revision: context.auto.revision,
+    }, sender.documentId ? { documentId: sender.documentId } : { frameId: sender.frameId }),
+    new Promise((resolve) => { validationTimer = setTimeout(() => resolve({ ok: false }), 3000); }),
+  ]).finally(() => clearTimeout(validationTimer));
   if (!validation?.ok || !await hasHostPermission(context.origin)) throw new Error('The action is no longer current.');
   const latest = await autoContext(sender);
   if (!latest.auto.ready || latest.auto.revision !== proof.auto.revision) throw new Error('Auto state changed. Review this action again.');
   // Do not overwrite an analyst's explicit allow or silently revive a disabled rule.
-  const duplicate = findDuplicateRule(context.state.rules, normalizeCandidate(candidate));
+  const duplicate = findDuplicateRule(latest.state.rules, normalizeCandidate(candidate));
   if (duplicate && (duplicate.kind === 'allow' || duplicate.enabled === false)) throw new Error('An analyst override already exists.');
   const response = await createRuleForSender(sender, candidate);
   if (response.savedRuleId) {

@@ -164,7 +164,6 @@ function render() {
   els.auto.checked = auto;
   els.auto.disabled = !supported || !hasAccess || busy || !chrome.sidePanel?.open;
   els.autoStatusRow.hidden = !auto;
-  els.autoStatus.hidden = training;
   els.autoStatus.textContent = !training ? 'Turn on Training to use Auto.'
     : currentState.auto?.ready ? 'Keep the model panel open.' : 'Start the model to use Auto.';
   els.openModel.disabled = busy || !chrome.sidePanel?.open;

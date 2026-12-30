@@ -44,15 +44,19 @@
   const speculativeChecks = new Set();
   let discoveryRunning = false;
   let lastActivationElements = [];
+  let lastTrustedActivationAt = 0;
   let activeAutoRequest = null;
   let visiblePrompt = null;
-  // Window capture runs before MAIN's document guard and gives ISOLATED its own references,
+  const listeners = new AbortController();
+  const signal = listeners.signal;
+  // Window capture runs before MAIN's guard and gives ISOLATED its own references,
   // including controls inside open shadow roots. A bridge token alone is not authority.
   for (const type of ['pointerdown', 'mousedown', 'touchstart', 'click', 'dblclick', 'keydown', 'submit', 'auxclick']) {
     window.addEventListener(type, (event) => {
+      if (event.isTrusted) lastTrustedActivationAt = Date.now();
       lastActivationElements = [event.submitter, ...(event.composedPath?.() || [event.target])]
         .filter((el) => el?.nodeType === Node.ELEMENT_NODE).slice(0, 50);
-    }, { capture: true, passive: true });
+    }, { capture: true, passive: true, signal });
   }
   let stateInitialized = false;
   const activeToasts = [];
@@ -70,7 +74,7 @@
 
   window.addEventListener('message', (event) => {
     const data = event.data;
-    if (event.source !== window || !data || data.source !== SOURCE_MAIN) return;
+    if (event.source !== window || (location.origin !== 'null' && event.origin !== location.origin) || !data || data.source !== SOURCE_MAIN) return;
 
     if (data.type === 'NOWAY_READY') {
       if (stateInitialized) pushStateToMain();
@@ -80,14 +84,17 @@
     } else if (data.type === 'NOWAY_AUTO_CHECK') {
       checkAutoAction(data.payload);
     } else if (data.type === 'NOWAY_PROMPT') {
+      // Ignore unsolicited bridge prompts that do not follow a recent trusted activation.
+      if (Date.now() - lastTrustedActivationAt > 2000) return;
       // Keep review and rule writes inside the originating authorized frame.
       showPrompt(data.payload?.candidate, data.payload?.mode, data.payload?.matchingRule);
     } else if (data.type === 'NOWAY_BLOCKED') {
       showToast(`Action stopped: ${data.payload?.label || 'Blocked action'}`, 'blocked');
     } else if (data.type === 'NOWAY_RULE_HIT') {
+      if (Date.now() - lastTrustedActivationAt > 2500) return;
       recordRuleHit(data.payload?.ruleId);
     }
-  });
+  }, { signal });
 
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (message?.type === 'NOWAY_AUTO_VALIDATE') {
@@ -117,6 +124,9 @@
 
   function teardown(reason) {
     debugLog({ stage: 'teardown', reason });
+    listeners.abort();
+    lastActivationElements = [];
+    lastTrustedActivationAt = 0;
     clearTimeout(refreshRetryTimer);
     clearTimeout(navTimeout);
     clearInterval(periodicRefreshId);
@@ -138,7 +148,7 @@
 
   refreshState();
 
-  // SPA navigation detection: re-fetch state after route changes
+  // Browser history navigation detection (pushState/replaceState are relayed from MAIN via NOWAY_NAVIGATED)
   function onNav() {
     invalidateAuto();
     removePrompt();
@@ -149,20 +159,7 @@
     }, 300);
   }
 
-  if (!window.__NOWAY_CTRL_HISTORY_PATCHED__) {
-    window.__NOWAY_CTRL_HISTORY_PATCHED__ = true;
-    const originalPushState = history.pushState;
-    const originalReplaceState = history.replaceState;
-    history.pushState = function (...args) {
-      originalPushState.apply(this, args);
-      onNav();
-    };
-    history.replaceState = function (...args) {
-      originalReplaceState.apply(this, args);
-      onNav();
-    };
-    window.addEventListener('popstate', onNav);
-  }
+  window.addEventListener('popstate', onNav, { signal });
 
   // Re-sync when tab becomes visible (handles suspension / SW wake-up)
   document.addEventListener('visibilitychange', () => {
@@ -170,7 +167,7 @@
       debugLog({ stage: 'visibility', reason: 'visible' });
       refreshState();
     }
-  });
+  }, { signal });
 
   // Periodic refresh for long-lived tabs
   periodicRefreshId = setInterval(() => {
@@ -369,9 +366,9 @@
       }
     } finally { discoveryRunning = false; if (epoch !== autoEpoch) scheduleDiscovery(); }
   }
-  document.addEventListener('pointerover', (event) => preclassify(event.target.closest?.(NoWayAuto.selector)), true);
-  document.addEventListener('focusin', (event) => preclassify(event.target.closest?.(NoWayAuto.selector)), true);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) scheduleDiscovery(); });
+  document.addEventListener('pointerover', (event) => preclassify(event.target?.closest?.(NoWayAuto.selector)), { capture: true, signal });
+  document.addEventListener('focusin', (event) => preclassify(event.target?.closest?.(NoWayAuto.selector)), { capture: true, signal });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) scheduleDiscovery(); }, { signal });
 
   function shouldShowPrompts() {
     return currentState.trainingEnabled || (currentState.protectionEnabled && currentState.protectionAllowOnce);
@@ -539,7 +536,7 @@
         candidate,
       });
       if (!response?.ok) throw new Error(response?.error || 'Rule was not saved');
-      debugLog({ stage: 'createRule', result: 'saved', ruleCount: response.originState?.rules?.length || 0 });
+      debugLog({ stage: 'createRule', result: 'saved', ruleCount: response.rules?.length || 0 });
 
       applyPageState(response);
       removePrompt();
@@ -559,7 +556,7 @@
         candidate,
       });
       if (!response?.ok) throw new Error(response?.error || 'Rule was not saved');
-      debugLog({ stage: 'allowRule', result: 'saved', ruleCount: response.originState?.rules?.length || 0 });
+      debugLog({ stage: 'allowRule', result: 'saved', ruleCount: response.rules?.length || 0 });
 
       applyPageState(response);
       removePrompt();
@@ -729,7 +726,7 @@
   }
 
   function postToMain(type, payload) {
-    window.postMessage({ source: SOURCE_CONTROLLER, type, payload }, '*');
+    window.postMessage({ source: SOURCE_CONTROLLER, type, payload }, location.origin !== 'null' ? location.origin : '*');
   }
 
   function getTheme(kind = 'blocked') {
@@ -751,5 +748,5 @@
       toast.style.setProperty('border-left-color', theme.accent, 'important');
       toast.shadowRoot.querySelector('span').style.color = theme.text;
     }
-  });
+  }, { signal });
 })();

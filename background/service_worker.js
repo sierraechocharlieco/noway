@@ -1,6 +1,8 @@
 importScripts('../shared/auto.js', 'auto-training.js');
 
 let debugEnabled = false;
+let debugLoaded = false;
+let storageRestricted = false;
 
 function debugLog(entry) {
   if (!debugEnabled) return;
@@ -207,7 +209,12 @@ addChromeListener(chrome.tabs?.onActivated, (activeInfo) => {
     if (chrome.runtime.lastError) return;
     const page = parsePageUrl(tab.url);
     if (!page) return;
-    syncTabState(activeInfo.tabId, page.origin).catch((error) => console.error('[No Way!]', error));
+    getStore().then((store) => {
+      const originState = store.origins[page.origin];
+      if (!originState) return;
+      if (!originState.trainingEnabled && !originState.protectionEnabled) return;
+      return syncTabState(activeInfo.tabId, page.origin);
+    }).catch((error) => console.error('[No Way!]', error));
   });
 });
 
@@ -250,31 +257,39 @@ async function bootExtension() {
   await syncRegisteredContentScripts();
 }
 
-async function loadDebugFlag() {
+async function loadDebugFlag(force = false) {
+  if (debugLoaded && !force) return debugEnabled;
   try {
     const data = await chrome.storage.local.get(DEBUG_KEY);
     debugEnabled = Boolean(data[DEBUG_KEY]);
+    debugLoaded = true;
   } catch (_) {
     debugEnabled = false;
   }
+  return debugEnabled;
 }
 
 addChromeListener(chrome.storage?.onChanged, (changes, area) => {
   if (area !== 'local') return;
   if (Object.prototype.hasOwnProperty.call(changes, DEBUG_KEY)) {
     debugEnabled = Boolean(changes[DEBUG_KEY].newValue);
+    debugLoaded = true;
   }
 });
 
 async function restrictStorageToTrustedContexts() {
+  if (storageRestricted) return;
   try {
     await chrome.storage.local.setAccessLevel?.({ accessLevel: 'TRUSTED_CONTEXTS' });
+    storageRestricted = true;
   } catch (error) {
     console.warn('[No Way!] Could not restrict storage access:', error.message);
   }
 }
 
 async function handleMessage(message = {}, sender = {}) {
+  await restrictStorageToTrustedContexts();
+  await loadDebugFlag();
   await loadAutoStore();
   const contentMessages = ['NOWAY_GET_PAGE_STATE', 'NOWAY_CREATE_RULE', 'NOWAY_ALWAYS_ALLOW_RULE',
     'NOWAY_RECORD_HIT', 'NOWAY_AUTO_CLASSIFY', 'NOWAY_AUTO_COMMIT'];
@@ -325,6 +340,7 @@ async function handleMessage(message = {}, sender = {}) {
 
 async function setDebugFlag(enabled) {
   debugEnabled = enabled;
+  debugLoaded = true;
   await chrome.storage.local.set({ [DEBUG_KEY]: enabled });
   await broadcastStateToAllGuardedTabs();
   return { ok: true, debugEnabled };
@@ -602,30 +618,56 @@ async function getRulesView() {
 async function updateRule(origin, ruleId, changes = {}) {
   assertOrigin(origin);
   if (!changes || typeof changes !== 'object' || Array.isArray(changes)) throw new Error('Rule changes must be a JSON object.');
+  const allowedKeys = new Set([
+    'enabled', 'kind', 'label', 'actionKey', 'match', 'confidence',
+    'id', 'source', 'createdAt', 'updatedAt', 'hitCount', 'autoLearned', 'autoDetector',
+  ]);
+  const unknownKeys = Object.keys(changes).filter((key) => !allowedKeys.has(key));
+  if (unknownKeys.length) throw new Error(`Unknown rule field: ${unknownKeys[0]}`);
+
   const store = await getStore();
   const rule = store.origins[origin]?.rules?.find((item) => item.id === ruleId);
   if (!rule) throw new Error('Rule not found.');
 
   const originalRule = structuredClone(rule);
-  if (typeof changes.enabled === 'boolean') rule.enabled = changes.enabled;
-  if (changes.kind === 'allow' || changes.kind === 'block') {
+  if (Object.prototype.hasOwnProperty.call(changes, 'enabled')) {
+    if (typeof changes.enabled !== 'boolean') throw new Error('Rule enabled must be true or false.');
+    rule.enabled = changes.enabled;
+  }
+  if (Object.prototype.hasOwnProperty.call(changes, 'kind')) {
+    if (changes.kind !== 'allow' && changes.kind !== 'block') throw new Error('Rule kind must be "block" or "allow".');
     if (rule.source === 'starter' && changes.kind !== 'block') {
       throw new Error('Starter rules can only be Block. Delete the starter or add a learned Allow rule.');
     }
     rule.kind = changes.kind;
   }
-  if (changes.label) rule.label = cleanString(changes.label, 120);
-  if (changes.actionKey) rule.actionKey = cleanString(changes.actionKey, 60);
-  if (changes.match && typeof changes.match === 'object') {
-    rule.match = sanitizeMatch(changes.match);
+  if (Object.prototype.hasOwnProperty.call(changes, 'label')) {
+    const label = cleanString(changes.label, 120);
+    if (!label) throw new Error('Rule label cannot be empty.');
+    rule.label = label;
+  }
+  if (Object.prototype.hasOwnProperty.call(changes, 'actionKey')) {
+    const actionKey = cleanString(changes.actionKey, 60);
+    if (!actionKey) throw new Error('Rule actionKey cannot be empty.');
+    rule.actionKey = actionKey;
+  }
+  if (Object.prototype.hasOwnProperty.call(changes, 'match')) {
+    if (!changes.match || typeof changes.match !== 'object' || Array.isArray(changes.match)) {
+      throw new Error('Rule match must be a JSON object.');
+    }
+    const nextMatch = sanitizeMatch(changes.match);
+    if (!nextMatch.selectors.length && !nextMatch.labelNorm && !nextMatch.textLabels.length && !nextMatch.autoEvidence) {
+      throw new Error('Rule match must include at least one selector, label, or evidence.');
+    }
+    rule.match = nextMatch;
   }
   if (typeof changes.confidence === 'number') {
     rule.confidence = clamp(changes.confidence, 0.1, 0.99);
   }
 
   rule.updatedAt = nowIso();
-  if (changes.enabled === false) await suppressAutoRule(origin, originalRule);
   await setStore(store);
+  if (changes.enabled === false) await suppressAutoRule(origin, originalRule);
   await refreshOriginTabs(origin);
   return getRulesView();
 }
@@ -639,6 +681,7 @@ async function deleteRules(items = []) {
 
   const store = await getStore();
   const touchedOrigins = new Set();
+  const removedRules = [];
   const timestamp = nowIso();
   let deletedCount = 0;
 
@@ -650,8 +693,8 @@ async function deleteRules(items = []) {
     const originState = store.origins[origin];
     if (!originState) continue;
     const removedRule = originState.rules.find((rule) => rule.id === ruleId);
-    if (removedRule) await suppressAutoRule(origin, removedRule, true);
     if (!removeRuleFromOrigin(originState, ruleId)) continue;
+    if (removedRule) removedRules.push({ origin, rule: removedRule });
 
     originState.updatedAt = timestamp;
     touchedOrigins.add(origin);
@@ -661,6 +704,12 @@ async function deleteRules(items = []) {
   if (!deletedCount) throw new Error('Rule not found.');
 
   await setStore(store);
+  if (removedRules.length) {
+    for (const { origin, rule } of removedRules) {
+      await suppressAutoRule(origin, rule, true, false);
+    }
+    await saveAutoStore();
+  }
   await Promise.all([...touchedOrigins].map((origin) => refreshOriginTabs(origin)));
   return getRulesView();
 }
@@ -759,6 +808,8 @@ async function injectIntoTab(tabId) {
 }
 
 async function syncTabState(tabId, origin, retries = 3) {
+  await loadDebugFlag();
+  await loadAutoStore();
   const store = await getStore();
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   const granted = await hasHostPermission(origin);
@@ -818,8 +869,6 @@ async function pingTab(tabId, timeoutMs = 400) {
 
 async function refreshOriginTabs(origin, options = {}) {
   try {
-    const store = await getStore();
-    const state = pageState(origin, store.origins[origin] || createOriginState());
     const tabs = await chrome.tabs.query({ url: matchPatternFromOrigin(origin) });
     const tabIds = new Set(tabs.map((tab) => tab.id).filter(Boolean));
     if (options.fallbackTabId) tabIds.add(options.fallbackTabId);
@@ -869,6 +918,7 @@ function pageState(origin, originState, windowId) {
 function sanitizeRuleForContent(rule) {
   return {
     id: rule.id,
+    source: rule.source === 'starter' ? 'starter' : 'learned',
     enabled: Boolean(rule.enabled),
     kind: rule.kind === 'allow' ? 'allow' : 'block',
     actionKey: String(rule.actionKey || ''),
@@ -1037,10 +1087,16 @@ function validAutoMatch(value) {
     && NoWayAuto.validateEvidence({ ...value, language: 'en' });
 }
 
+const BROAD_SELECTORS = new Set(['*', 'html', 'body', 'div', 'span', 'section', 'article', 'main', 'header', 'footer', 'nav', 'form']);
+
+function sanitizeSelectors(value) {
+  return sanitizeStringArray(value, 20, 240).filter((selector) => !BROAD_SELECTORS.has(selector.toLowerCase()));
+}
+
 function sanitizeMatch(match = {}) {
   if (match.autoEvidence && !validAutoMatch(match.autoEvidence)) throw new Error('Invalid automatic rule evidence.');
   return {
-    selectors: sanitizeStringArray(match.selectors, 20, 240),
+    selectors: sanitizeSelectors(match.selectors),
     textLabels: sanitizeStringArray(match.textLabels, 30, 120).map(normalizeText),
     actionKey: cleanString(match.actionKey || '', 60),
     label: cleanString(match.label || '', 120),
@@ -1056,13 +1112,16 @@ function sanitizeMatch(match = {}) {
 }
 
 function normalizeImportPayload(payload) {
-  if (!payload || payload.schemaVersion !== SCHEMA_VERSION || typeof payload.origins !== 'object') {
+  if (!payload || payload.schemaVersion !== SCHEMA_VERSION || !payload.origins || typeof payload.origins !== 'object' || Array.isArray(payload.origins)) {
     throw new Error('Unsupported or invalid No Way! rules file.');
   }
 
   const origins = {};
   for (const [origin, rawState] of Object.entries(payload.origins)) {
     assertOrigin(origin);
+    if (!rawState || typeof rawState !== 'object' || Array.isArray(rawState)) {
+      throw new Error(`Invalid site rules entry for ${origin}.`);
+    }
     const rules = Array.isArray(rawState.rules) ? rawState.rules : [];
     origins[origin] = {
       trainingEnabled: Boolean(rawState.trainingEnabled),
@@ -1087,6 +1146,9 @@ function normalizeImportedRule(rule) {
   const source = rule.source === 'starter' ? 'starter' : 'learned';
   let kind = rule.kind === 'allow' ? 'allow' : (rule.kind === 'block' ? 'block' : null);
   let enabled = rule.enabled !== false;
+  if (source === 'starter' && kind === 'allow') {
+    throw new Error('Starter rules can only be Block.');
+  }
   if (!kind) {
     if (source !== 'starter' && rule.enabled === false) {
       kind = 'allow';

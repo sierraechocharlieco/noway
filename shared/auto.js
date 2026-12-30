@@ -122,6 +122,7 @@ evidence of its effect; otherwise answer unknown. When unsure, answer unknown.`;
   }
 
   function readOnlyWording(label) {
+    if (/\b(?:story|stories|status|statuses|live|stream|streams|room|space|call|reel|reels|receipts?)\b/i.test(label)) return false;
     return /^(?:view|show|browse|read|search|filter|sort)\b/i.test(label)
       || /^(?:open) (?:profile|comments?|reactions? menu|message composer|menu|settings)\b/i.test(label)
       || /^(?:cancel|close|back|next|previous)$/i.test(label);
@@ -399,7 +400,11 @@ evidence of its effect; otherwise answer unknown. When unsure, answer unknown.`;
     : ['comment', 'message'].includes(actionKey) ? 'communication'
     : ['post', 'share', 'amplify'].includes(actionKey) ? 'publication'
     : actionKey === 'purchase' ? 'financial_action' : 'persistent_change';
-  globalThis.NoWayAuto = Object.freeze({ uuid, labels, categories, effects, schema, systemPrompt, examples, initialPrompts, clean, norm, uncertain,
-    validateDecision, fromEffect, adjudicate, readOnlyWording, directAction, actionFor, profileLink, selector, snapshot, key, validateEvidence, evidenceMatch,
-    matchesEvidence, candidate, suppressionKey, suppressed, reasonFor, template, card, promptVersion: '3' });
+  Object.defineProperty(globalThis, 'NoWayAuto', {
+    value: Object.freeze({ uuid, labels, categories, effects, schema, systemPrompt, examples, initialPrompts, clean, norm, uncertain,
+      validateDecision, fromEffect, adjudicate, readOnlyWording, directAction, actionFor, profileLink, selector, snapshot, key, validateEvidence, evidenceMatch,
+      matchesEvidence, candidate, suppressionKey, suppressed, reasonFor, template, card, promptVersion: '3' }),
+    writable: false,
+    configurable: false,
+  });
 })();

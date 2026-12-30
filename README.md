@@ -53,7 +53,7 @@ Manual training asks for analyst choice and stores block or allow rules. Protect
 
 ## Auto training
 
-Auto is an experimental, per-site training option. Turn on **Auto** in the popup to start Training and open the model panel. The tooltip explains local processing. In the panel, choose **Download local model** or **Start local model**. Chrome manages Gemini Nano; no API key is required.
+Auto is an experimental, per-site training option. Turn on **Auto** in the popup to start Training and open the model panel. The tooltip explains local processing. In the panel, choose **Download Model** or **Start Model**. Chrome manages Gemini Nano; no API key is required.
 
 Keep the panel open in the same browser window while using Auto. Clear mutating actions are learned as block rules. For unfamiliar controls, Nano describes what the control does from a short summary of it; No Way! decides what happens. Actions that change something are blocked and learned. Actions that could reveal you, such as viewing a story or joining a live stream, go to manual review. A read-only answer counts only when the label also reads as read-only, so many ordinary links still need review. Safe controls can be checked ahead of a click; if an action was paused for a check, click again within 10 seconds to continue. No Way! never replays your click.
 
@@ -61,7 +61,7 @@ Uncertain actions, timeouts, unsupported devices, and closing the model panel us
 
 Auto supports English labels in this release. [Chrome’s device requirements](https://developer.chrome.com/docs/ai/get-started) determine model availability; installing Chrome alone does not ensure support. Classification can be wrong, and unsupported gesture paths or page behavior can escape the guard. Real-model accuracy targets in the spec have not been established for this release.
 
-Learned blocks work in Protection without the model or panel. Disable Training to use those rules. Deleting or disabling a rule prevents Auto from recreating it; **Retrain removed actions** in the rule manager clears those suppressions. JSON exports remain version 1 and contain reusable rules, without model prompts, caches, or Auto preferences. Importing sets affected sites to Manual training; it never enables Auto.
+Learned blocks work in Protection without the model or panel. Disable Training to use those rules. Deleting or disabling a rule prevents Auto from recreating it; **Retrain Removed Actions** in the rule manager clears those suppressions. JSON exports remain version 1 and contain reusable rules, without model prompts, caches, or Auto preferences. Importing sets affected sites to Manual training; it never enables Auto. Note that plain LinkedIn profile links (`/in/...`) are treated as read-only navigation—keep LinkedIn’s own Private Mode enabled if profile views would reveal your account.
 
 ## Privacy And Data
 
@@ -86,10 +86,21 @@ Run syntax checks after editing JavaScript:
 
 ```sh
 node --check background/service_worker.js
+node --check background/auto-training.js
 node --check content/guard-main.js
 node --check content/guard-controller.js
 node --check popup/popup.js
 node --check options/rules.js
+node --check shared/auto.js
+node --check shared/brand.js
+node --check ai/classifier.js
+node --check ai/sidepanel.js
+```
+
+Run policy and worker unit tests:
+
+```sh
+node tests/auto.test.mjs
 ```
 
 For browser-level verification, use the harness:
@@ -98,9 +109,7 @@ For browser-level verification, use the harness:
 node tools/harness.mjs --url https://example.com/ --no-profile-source
 ```
 
-See `HARNESS.md` for logged-in profile workflows and module scouting tools.
-
-See [the Auto training specification](SPEC_AUTO_TRAINING.md) for the design, model contract, and experimental release gates.
+See `HARNESS.md` for logged-in profile workflows, browser test suites, and module scouting tools.
 
 ## Limitations
 

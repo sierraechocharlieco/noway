@@ -21,7 +21,9 @@ const els = {
   exportCancel: document.getElementById('export-cancel'),
   rawError: document.getElementById('raw-error'),
   deleteModal: document.getElementById('delete-modal'),
+  deleteHeading: document.getElementById('delete-heading'),
   deleteHelp: document.getElementById('delete-help'),
+  deleteNote: document.getElementById('delete-note'),
   deleteError: document.getElementById('delete-error'),
   deleteCancel: document.getElementById('delete-cancel'),
   deleteConfirm: document.getElementById('delete-confirm'),
@@ -146,7 +148,7 @@ function renderOrigin(origin, originState) {
   if (originState.auto?.suppressedEvidenceKeys?.length) {
     const retrain = document.createElement('button');
     retrain.type = 'button';
-    retrain.textContent = 'Retrain removed actions';
+    retrain.textContent = 'Retrain Removed Actions';
     retrain.title = 'Allow Auto to learn actions whose rules you previously disabled or deleted.';
     retrain.addEventListener('click', async () => {
       try {
@@ -312,7 +314,7 @@ function renderRule(origin, rule) {
   remove.textContent = 'Delete';
   remove.setAttribute('aria-label', `Delete ${rule.label || 'rule'}`);
   remove.dataset.focusKey = `${key}|delete`;
-  remove.addEventListener('click', () => deleteRule(origin, rule.id));
+  remove.addEventListener('click', () => requestSingleDeletion(origin, rule));
 
   actionWrap.appendChild(raw);
   actionWrap.appendChild(remove);
@@ -330,7 +332,14 @@ function renderRule(origin, rule) {
 
 function showRawEditor(origin, rule) {
   editingRule = { origin, ruleId: rule.id };
-  els.rawJson.value = JSON.stringify(rule, null, 2);
+  const editable = {
+    enabled: Boolean(rule.enabled),
+    ...(rule.source === 'starter' ? {} : { kind: rule.kind === 'allow' ? 'allow' : 'block' }),
+    label: rule.label || '',
+    actionKey: rule.actionKey || '',
+    match: rule.match || {},
+  };
+  els.rawJson.value = JSON.stringify(editable, null, 2);
   els.rawError.textContent = '';
   els.rawJson.removeAttribute('aria-invalid');
   openDialog(els.modal);
@@ -384,21 +393,14 @@ async function updateRule(origin, ruleId, changes) {
   }
 }
 
-async function deleteRule(origin, ruleId) {
-  try {
-    const response = await chrome.runtime.sendMessage({
-      type: 'NOWAY_DELETE_RULE',
-      origin,
-      ruleId,
-    });
-    if (!response?.ok) throw new Error(response?.error || 'Delete failed');
-    view = response;
-    selectedRules.delete(selectionKey(origin, ruleId));
-    render();
-    setMessage('Rule deleted.');
-  } catch (error) {
-    setMessage(error.message || String(error));
-  }
+function requestSingleDeletion(origin, rule) {
+  pendingDeletion = [{ origin, ruleId: rule.id }];
+  els.deleteHeading.textContent = 'Delete rule?';
+  els.deleteHelp.textContent = `“${rule.label || rule.id}” will be deleted. This can’t be undone.`;
+  els.deleteNote.textContent = 'Auto won’t recreate this rule without your review.';
+  els.deleteConfirm.textContent = 'Delete Rule';
+  els.deleteError.textContent = '';
+  openDialog(els.deleteModal);
 }
 
 async function deleteSelectedRules() {
@@ -407,7 +409,10 @@ async function deleteSelectedRules() {
 
   const label = `${items.length} selected rule${items.length === 1 ? '' : 's'}`;
   pendingDeletion = items;
+  els.deleteHeading.textContent = 'Delete selected rules?';
   els.deleteHelp.textContent = `${label} will be deleted. This can’t be undone.`;
+  els.deleteNote.textContent = 'Auto won’t recreate these rules without your review.';
+  els.deleteConfirm.textContent = 'Delete Rules';
   els.deleteError.textContent = '';
   openDialog(els.deleteModal);
 }
@@ -423,11 +428,11 @@ async function confirmDeletion() {
     });
     if (!response?.ok) throw new Error(response?.error || 'Delete failed');
     view = response;
-    selectedRules.clear();
+    for (const item of items) selectedRules.delete(selectionKey(item.origin, item.ruleId));
     render();
     els.deleteModal.close();
     pendingDeletion = [];
-    setMessage(`Deleted ${items.length} rule${items.length === 1 ? '' : 's'}.`);
+    setMessage(items.length === 1 ? 'Rule deleted.' : `Deleted ${items.length} rules.`);
   } catch (error) {
     els.deleteError.textContent = error.message || String(error);
     setMessage(error.message || String(error));
